@@ -131,6 +131,6 @@ describe('C1 remediation credential scope', () => {
     expect(result.isRealPR).toBe(true);
     expect(result.prNumber).toBe(7);
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/merge'))).toBe(false);
-    expect(result.logs.some(log => log.output.some(line => line.includes('explicit approval')))).toBe(true);
+    expect(result.logs.some(log => log.output.some(line => line.includes('left open for manual review')))).toBe(true);
   });
 });

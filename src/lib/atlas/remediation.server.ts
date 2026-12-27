@@ -223,7 +223,7 @@ export async function runRemediationAgent(data: RemediationInput): Promise<LiveR
       type: 'info',
       output: [
         `Pull Request #${realPrNumber} is open for review.`,
-        `Merge requires explicit approval bound to ${owner}/${repo}, branch ${branchName}, and file ${data.filePath}.`,
+        `The pull request is left open for manual review.`,
       ],
     });
 
