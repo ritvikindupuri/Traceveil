@@ -154,6 +154,11 @@ export async function fetchPublicProbeTarget(raw: string | URL, init: RequestIni
       signal: init.signal ?? undefined,
     }, res => {
       const status = res.statusCode ?? 0;
+      let responseEnded = false;
+      res.on('error', fail);
+      res.on('close', () => {
+        if (!responseEnded) fail(new Error('Probe response closed before completion'));
+      });
       if (status >= 300 && status < 400) {
         res.resume();
         fail(new Error('Redirects are not allowed'));
@@ -173,8 +178,8 @@ export async function fetchPublicProbeTarget(raw: string | URL, init: RequestIni
         }
         chunks.push(buf);
       });
-      res.on('error', fail);
       res.on('end', () => {
+        responseEnded = true;
         if (settled) return;
         try {
           const headers = new Headers();
@@ -182,12 +187,13 @@ export async function fetchPublicProbeTarget(raw: string | URL, init: RequestIni
             if (typeof value === 'string') headers.set(key, value);
             else if (Array.isArray(value)) headers.set(key, value.join(', '));
           }
-          settled = true;
-          resolve(new Response(responseBody(method, status, chunks), {
+          const response = new Response(responseBody(method, status, chunks), {
             status,
             statusText: res.statusMessage || '',
             headers,
-          }));
+          });
+          settled = true;
+          resolve(response);
         } catch (error) {
           fail(error);
         }

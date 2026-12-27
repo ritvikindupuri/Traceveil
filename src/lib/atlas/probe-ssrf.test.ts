@@ -145,6 +145,11 @@ describe('H1 probe and drift destination checks', () => {
         res.end();
         return;
       }
+      if (req.url === '/bad-status') {
+        res.writeHead(999);
+        res.end('nope');
+        return;
+      }
       res.writeHead(302, { Location: 'http://127.0.0.1/elsewhere' });
       res.end('redirect');
     });
@@ -161,6 +166,7 @@ describe('H1 probe and drift destination checks', () => {
       expect(await noContent.text()).toBe('');
 
       await expect(fetchPublicProbeTarget(`http://127.0.0.1:${address.port}/redirect`)).rejects.toThrow('Redirects are not allowed');
+      await expect(fetchPublicProbeTarget(`http://127.0.0.1:${address.port}/bad-status`)).rejects.toThrow();
     } finally {
       await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
     }
