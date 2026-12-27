@@ -13,6 +13,10 @@ export type RemediationInput = {
 };
 
 export async function runRemediationAgent(data: RemediationInput): Promise<LiveRemediationResult> {
+  if (!data.userId) {
+    throw new Error('Sign in to continue');
+  }
+
   const logs: LiveRemediationLog[] = [];
   const clean = data.repoUrl
     .trim()
@@ -26,41 +30,15 @@ export async function runRemediationAgent(data: RemediationInput): Promise<LiveR
   const shortHash = Math.random().toString(36).substring(2, 6);
   const branchName = `traceveil/fix-${data.patchId.replace('patch-', '')}-${shortHash}`;
 
-  // 1. Resolve GitHub Token
+  // Resolve only the signed-in user's token, or a token that caller supplied.
   let token = data.customToken?.trim();
-  if (!token && data.userId) {
+  if (!token) {
     try {
       const { loadGithubToken } = await import('./github-credentials.server');
       const loaded = await loadGithubToken(data.userId).catch(() => null);
       if (loaded) token = loaded;
     } catch {
-      // Continue to next token resolver
-    }
-  }
-
-  if (!token && typeof process !== 'undefined') {
-    token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
-  }
-
-  // Also check database if no userId was explicitly provided
-  if (!token) {
-    try {
-      const { supabaseAdmin } = await import('@/integrations/supabase/client.server');
-      const { data: creds } = await supabaseAdmin
-        .from('github_credentials')
-        .select('token_ciphertext,user_id')
-        .order('updated_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (creds?.token_ciphertext && creds?.user_id) {
-        const { decryptToken } = await import('@/lib/scan/token-crypto.server');
-        const { githubBinding } = await import('./github-credentials.server');
-        const decrypted = await decryptToken(creds.token_ciphertext, githubBinding(creds.user_id));
-        if (decrypted) token = decrypted;
-      }
-    } catch {
-      // Continue with environment or unauthenticated fallback
+      // Continue without a stored token
     }
   }
 
@@ -241,38 +219,13 @@ export async function runRemediationAgent(data: RemediationInput): Promise<LiveR
       ],
     });
 
-    // 7. Attempt Auto-Merge if permissible
-    try {
-      const mergeRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${realPrNumber}/merge`, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({
-          merge_method: 'squash',
-          commit_title: `Security Fix: ${data.title} (#${realPrNumber})`,
-        }),
-      });
-      if (mergeRes.ok) {
-        logs.push({
-          type: 'success',
-          command: `gh pr merge ${realPrNumber} --squash --delete-branch`,
-          output: [
-            `Merging pull request #${realPrNumber} (${branchName})...`,
-            `✓ Pull request #${realPrNumber} squashed and merged into ${defaultBranch}.`,
-            `[SUCCESS] Fix successfully deployed and merged at source!`,
-          ],
-        });
-      } else {
-        logs.push({
-          type: 'info',
-          command: `gh pr merge ${realPrNumber}`,
-          output: [
-            `Pull Request #${realPrNumber} is live on GitHub and awaiting required team approval or branch CI pass.`,
-          ],
-        });
-      }
-    } catch {
-      // Auto-merge optional
-    }
+    logs.push({
+      type: 'info',
+      output: [
+        `Pull Request #${realPrNumber} is open for review.`,
+        `The pull request is left open for manual review.`,
+      ],
+    });
 
     return {
       ok: true,
