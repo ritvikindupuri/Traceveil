@@ -1,6 +1,6 @@
 import { createServerFn } from '@tanstack/react-start';
 import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
-import dns from 'node:dns/promises';
+import { assertPublicProbeTarget, fetchPublicProbeTarget, isPublicResolvedAddress } from './public-probe-target';
 
 export type EnforcePolicyResult = {
   ok: boolean;
@@ -106,28 +106,40 @@ export const removePolicyEnforcementLive = createServerFn({ method: 'POST' })
     return { ok: true, policyId: data.policyId };
   });
 
+export type LiveDriftInput = {
+  target: string;
+  enforcedPolicyIds: string[];
+};
+
+export async function checkLiveEndpointDriftRequest(request: Request, data: LiveDriftInput): Promise<DriftCheckResult> {
+  const { authenticateRequest } = await import('@/lib/scan/auth.server');
+  await authenticateRequest(request);
+  return runLiveEndpointDrift(data);
+}
+
 export const checkLiveEndpointDrift = createServerFn({ method: 'POST' })
-  .validator((data: unknown) => data as {
-    target: string;
-    enforcedPolicyIds: string[];
-  })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => data as LiveDriftInput)
   .handler(async ({ data }): Promise<DriftCheckResult> => {
+    const { getRequest } = await import('@tanstack/react-start/server');
+    return checkLiveEndpointDriftRequest(getRequest(), data);
+  });
+
+async function runLiveEndpointDrift(data: LiveDriftInput): Promise<DriftCheckResult> {
     const startTime = Date.now();
     const rawTarget = data.target.trim();
     const timestamp = new Date().toISOString();
 
     if (rawTarget.startsWith('http://') || rawTarget.startsWith('https://')) {
-      const url = new URL(rawTarget);
-      let ipAddress = 'unknown';
-
-      try {
-        const lookup = await dns.lookup(url.hostname);
-        ipAddress = lookup.address;
-      } catch {
-        // Fallback
+      const url = await assertPublicProbeTarget(rawTarget);
+      const dns = await import('node:dns/promises');
+      const lookup = await dns.lookup(url.hostname);
+      if (!isPublicResolvedAddress(lookup.address)) {
+        throw new Error('Private, loopback, and link-local destinations are not allowed');
       }
+      const ipAddress = lookup.address;
 
-      const res = await fetch(url.toString(), {
+      const res = await fetchPublicProbeTarget(url.toString(), {
         method: 'GET',
         headers: {
           'User-Agent': 'Traceveil-Watchdog/2.0 (Continuous Drift Monitor; https://traceveil.dev)',
@@ -189,4 +201,4 @@ export const checkLiveEndpointDrift = createServerFn({ method: 'POST' })
         timestamp,
       };
     }
-  });
+}

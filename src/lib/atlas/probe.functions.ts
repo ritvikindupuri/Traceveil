@@ -1,5 +1,7 @@
 import { createServerFn } from '@tanstack/react-start';
+import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
 import dns from 'node:dns/promises';
+import { assertPublicProbeTarget, fetchPublicProbeTarget } from './public-probe-target';
 
 export type LiveProbeResult = {
   ok: boolean;
@@ -12,15 +14,29 @@ export type LiveProbeResult = {
   timestamp: string;
 };
 
+export type LiveProbeInput = {
+  probeId: string;
+  target: string;
+  rule?: string;
+  command: string;
+  vector: string;
+};
+
+export async function executeLiveProbeRequest(request: Request, data: LiveProbeInput): Promise<LiveProbeResult> {
+  const { authenticateRequest } = await import('@/lib/scan/auth.server');
+  await authenticateRequest(request);
+  return runLiveProbe(data);
+}
+
 export const executeLiveProbe = createServerFn({ method: 'POST' })
-  .validator((data: unknown) => data as {
-    probeId: string;
-    target: string;
-    rule?: string;
-    command: string;
-    vector: string;
-  })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => data as LiveProbeInput)
   .handler(async ({ data }): Promise<LiveProbeResult> => {
+    const { getRequest } = await import('@tanstack/react-start/server');
+    return executeLiveProbeRequest(getRequest(), data);
+  });
+
+async function runLiveProbe(data: LiveProbeInput): Promise<LiveProbeResult> {
     const startTime = Date.now();
     const logs: string[] = [];
     const timestamp = new Date().toISOString();
@@ -31,7 +47,7 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
       const isHttp = rawTarget.startsWith('http://') || rawTarget.startsWith('https://');
 
       if (isHttp) {
-        const url = new URL(rawTarget);
+        const url = await assertPublicProbeTarget(rawTarget);
         const port = url.port || (url.protocol === 'https:' ? '443' : '80');
         logs.push(`[PACKET PROBE DISPATCHED] SYN -> ${url.hostname}:${port} (TCP/IP)`);
 
@@ -62,7 +78,7 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
 
           const reqStart = Date.now();
           try {
-            const authRes = await fetch(authUrl.toString(), {
+            const authRes = await fetchPublicProbeTarget(authUrl.toString(), {
               method: 'POST',
               headers: {
                 'Origin': 'https://attacker-c2.net',
@@ -97,7 +113,7 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
 
           const reqStart = Date.now();
           try {
-            const exfilRes = await fetch(exportUrl.toString(), {
+            const exfilRes = await fetchPublicProbeTarget(exportUrl.toString(), {
               headers: {
                 'Authorization': 'Bearer test_exfil_token',
                 'User-Agent': 'Traceveil-RedTeam/2.0',
@@ -127,7 +143,7 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
 
           const reqStart = Date.now();
           try {
-            const wafRes = await fetch(wafUrl.toString(), {
+            const wafRes = await fetchPublicProbeTarget(wafUrl.toString(), {
               headers: { 'User-Agent': 'Traceveil-RedTeam/2.0' },
               signal: AbortSignal.timeout(8000),
             });
@@ -151,7 +167,7 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
 
           const reqStart = Date.now();
           try {
-            const dotRes = await fetch(dotUrl.toString(), {
+            const dotRes = await fetchPublicProbeTarget(dotUrl.toString(), {
               method: 'HEAD',
               signal: AbortSignal.timeout(6000),
             });
@@ -174,7 +190,7 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
           logs.push(`> Host: ${url.hostname}`);
 
           const reqStart = Date.now();
-          const res = await fetch(url.toString(), {
+          const res = await fetchPublicProbeTarget(url.toString(), {
             method: 'GET',
             headers: {
               'User-Agent': 'Traceveil-RedTeam/2.0 (Security Scanner; https://traceveil.dev)',
@@ -226,7 +242,7 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
         if (data.probeId === 'probe-cicd-hijack') {
           logs.push(`$ gh api repos/${cleanRepo}/actions/permissions`);
           try {
-            const res = await fetch(`https://api.github.com/repos/${cleanRepo}/actions/permissions`, {
+            const res = await fetchPublicProbeTarget(`https://api.github.com/repos/${cleanRepo}/actions/permissions`, {
               headers: ghHeaders,
               signal: AbortSignal.timeout(8000),
             });
@@ -245,7 +261,7 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
         } else if (data.probeId === 'probe-secret-exfil') {
           logs.push(`$ gh api repos/${cleanRepo}/commits?per_page=1`);
           try {
-            const res = await fetch(`https://api.github.com/repos/${cleanRepo}/commits?per_page=1`, {
+            const res = await fetchPublicProbeTarget(`https://api.github.com/repos/${cleanRepo}/commits?per_page=1`, {
               headers: ghHeaders,
               signal: AbortSignal.timeout(8000),
             });
@@ -265,7 +281,7 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
         } else if (data.probeId === 'probe-container-root') {
           logs.push(`$ gh api repos/${cleanRepo}/contents/Dockerfile`);
           try {
-            const res = await fetch(`https://api.github.com/repos/${cleanRepo}/contents/Dockerfile`, {
+            const res = await fetchPublicProbeTarget(`https://api.github.com/repos/${cleanRepo}/contents/Dockerfile`, {
               headers: ghHeaders,
               signal: AbortSignal.timeout(8000),
             });
@@ -283,7 +299,7 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
         } else {
           logs.push(`$ gh api repos/${cleanRepo}`);
           try {
-            const res = await fetch(`https://api.github.com/repos/${cleanRepo}`, {
+            const res = await fetchPublicProbeTarget(`https://api.github.com/repos/${cleanRepo}`, {
               headers: ghHeaders,
               signal: AbortSignal.timeout(8000),
             });
@@ -324,4 +340,4 @@ export const executeLiveProbe = createServerFn({ method: 'POST' })
         timestamp,
       };
     }
-  });
+}
