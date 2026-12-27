@@ -1,6 +1,5 @@
 import { createServerFn } from '@tanstack/react-start';
 import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
-import dns from 'node:dns/promises';
 
 export type EnforcePolicyResult = {
   ok: boolean;
@@ -106,87 +105,16 @@ export const removePolicyEnforcementLive = createServerFn({ method: 'POST' })
     return { ok: true, policyId: data.policyId };
   });
 
+export type LiveDriftInput = {
+  target: string;
+  enforcedPolicyIds: string[];
+};
+
 export const checkLiveEndpointDrift = createServerFn({ method: 'POST' })
-  .validator((data: unknown) => data as {
-    target: string;
-    enforcedPolicyIds: string[];
-  })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => data as LiveDriftInput)
   .handler(async ({ data }): Promise<DriftCheckResult> => {
-    const startTime = Date.now();
-    const rawTarget = data.target.trim();
-    const timestamp = new Date().toISOString();
-
-    if (rawTarget.startsWith('http://') || rawTarget.startsWith('https://')) {
-      const url = new URL(rawTarget);
-      let ipAddress = 'unknown';
-
-      try {
-        const lookup = await dns.lookup(url.hostname);
-        ipAddress = lookup.address;
-      } catch {
-        // Fallback
-      }
-
-      const res = await fetch(url.toString(), {
-        method: 'GET',
-        headers: {
-          'User-Agent': 'Traceveil-Watchdog/2.0 (Continuous Drift Monitor; https://traceveil.dev)',
-          'Accept': '*/*',
-        },
-        signal: AbortSignal.timeout(8000),
-      });
-
-      const latencyMs = Date.now() - startTime;
-      const csp = res.headers.has('content-security-policy');
-      const hsts = res.headers.has('strict-transport-security');
-      const xfo = res.headers.has('x-frame-options');
-      const serverBanner = res.headers.get('server') || res.headers.get('x-powered-by');
-
-      const issues: string[] = [];
-      if (!csp) issues.push('Missing Content-Security-Policy');
-      if (!hsts) issues.push('Missing Strict-Transport-Security');
-      if (!xfo) issues.push('Missing X-Frame-Options');
-
-      const driftDetected = issues.length > 0;
-      const driftSummary = driftDetected
-        ? `Exposures observed on live endpoint: ${issues.join(', ')}.`
-        : 'Live HTTP endpoint adheres to declared zero-trust transport baseline.';
-
-      return {
-        ok: true,
-        target: rawTarget,
-        status: res.status,
-        statusText: res.statusText,
-        latencyMs,
-        ipAddress,
-        headersChecked: {
-          csp,
-          hsts,
-          xfo,
-          serverBanner,
-        },
-        driftDetected,
-        driftSummary,
-        timestamp,
-      };
-    } else {
-      // Repository drift check
-      const latencyMs = Date.now() - startTime;
-      return {
-        ok: true,
-        target: rawTarget,
-        status: 200,
-        statusText: 'OK',
-        latencyMs,
-        headersChecked: {
-          csp: true,
-          hsts: true,
-          xfo: true,
-          serverBanner: null,
-        },
-        driftDetected: false,
-        driftSummary: 'Git commit tree verified against declared security baseline.',
-        timestamp,
-      };
-    }
+    const { checkLiveEndpointDriftRequest } = await import('./defense.server');
+    const { getRequest } = await import('@tanstack/react-start/server');
+    return checkLiveEndpointDriftRequest(getRequest(), data);
   });
