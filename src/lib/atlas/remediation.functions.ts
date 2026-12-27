@@ -1,4 +1,5 @@
 import { createServerFn } from '@tanstack/react-start';
+import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
 import { runRemediationAgent, type RemediationInput } from './remediation.server';
 
 export type LiveRemediationLog = {
@@ -20,7 +21,9 @@ export type LiveRemediationResult = {
 };
 
 export const executeLiveRemediationPR = createServerFn({ method: 'POST' })
+  .middleware([requireSupabaseAuth])
   .validator((input: RemediationInput) => input)
-  .handler(async ({ data }): Promise<LiveRemediationResult> => {
-    return runRemediationAgent(data);
+  .handler(async ({ data, context }): Promise<LiveRemediationResult> => {
+    const { userId: _clientUserId, ...rest } = data;
+    return runRemediationAgent({ ...rest, userId: context.userId });
   });

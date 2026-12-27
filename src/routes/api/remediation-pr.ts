@@ -5,13 +5,13 @@ export const Route = createFileRoute('/api/remediation-pr')({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        let userId: string | undefined;
+        let userId: string;
         try {
           const { authenticateRequest } = await import('@/lib/scan/auth.server');
           const auth = await authenticateRequest(request);
           userId = auth.userId;
         } catch {
-          // Unauthenticated or anonymous live session
+          return Response.json({ error: 'Sign in to continue' }, { status: 401 });
         }
 
         try {
