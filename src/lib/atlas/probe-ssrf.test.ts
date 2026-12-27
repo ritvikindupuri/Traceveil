@@ -1,16 +1,25 @@
+import http from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const lookupMock = vi.fn();
+const addressCheck = vi.hoisted(() => ({ allowLoopback: false }));
 vi.mock('node:dns/promises', () => ({
   default: {
     lookup: (...args: unknown[]) => lookupMock(...args),
   },
   lookup: (...args: unknown[]) => lookupMock(...args),
 }));
+vi.mock('@/lib/scan/validation', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/scan/validation')>();
+  return {
+    ...actual,
+    isPublicIPv4: (ip: string) => (addressCheck.allowLoopback && ip === '127.0.0.1') || actual.isPublicIPv4(ip),
+  };
+});
 
 import { executeLiveProbeRequest } from './probe.server';
 import { checkLiveEndpointDriftRequest } from './defense.server';
-import { isPublicResolvedAddress, pinnedLookup } from './public-probe-target.server';
+import { fetchPublicProbeTarget, isPublicResolvedAddress, pinnedLookup } from './public-probe-target.server';
 
 const originalProbePayload = {
   probeId: 'probe-headers',
@@ -25,6 +34,7 @@ function unauthenticatedRequest() {
 
 describe('H1 probe and drift destination checks', () => {
   afterEach(() => {
+    addressCheck.allowLoopback = false;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -125,5 +135,34 @@ describe('H1 probe and drift destination checks', () => {
       });
     });
     expect(result).toEqual({ address: '203.0.113.10', family: 4 });
+  });
+
+  it('reads a local 204 response and rejects a local redirect', async () => {
+    addressCheck.allowLoopback = true;
+    const server = http.createServer((req, res) => {
+      if (req.url === '/no-content') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(302, { Location: 'http://127.0.0.1/elsewhere' });
+      res.end('redirect');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      server.close();
+      throw new Error('expected a local TCP server');
+    }
+
+    try {
+      const noContent = await fetchPublicProbeTarget(`http://127.0.0.1:${address.port}/no-content`);
+      expect(noContent.status).toBe(204);
+      expect(await noContent.text()).toBe('');
+
+      await expect(fetchPublicProbeTarget(`http://127.0.0.1:${address.port}/redirect`)).rejects.toThrow('Redirects are not allowed');
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+    }
   });
 });

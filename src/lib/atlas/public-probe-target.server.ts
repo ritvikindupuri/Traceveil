@@ -92,6 +92,8 @@ export function pinnedLookup(addresses: string[]): LookupFunction {
   };
 }
 
+const MAX_PROBE_RESPONSE_BYTES = 2 * 1024 * 1024;
+
 function headersFromInit(init: RequestInit): Record<string, string> {
   const headers: Record<string, string> = {};
   if (!init.headers) return headers;
@@ -99,6 +101,12 @@ function headersFromInit(init: RequestInit): Record<string, string> {
     headers[key] = value;
   });
   return headers;
+}
+
+function responseBody(method: string, status: number, chunks: Buffer[]): ArrayBuffer | null {
+  if (method === 'HEAD' || status === 204 || status === 205) return null;
+  const bytes = Buffer.concat(chunks);
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 }
 
 export async function fetchPublicProbeTarget(raw: string | URL, init: RequestInit = {}, pinnedAddresses?: string[]): Promise<Response> {
@@ -127,6 +135,13 @@ export async function fetchPublicProbeTarget(raw: string | URL, init: RequestIni
   const method = (init.method || 'GET').toUpperCase();
 
   return await new Promise<Response>((resolve, reject) => {
+    let settled = false;
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(error instanceof Error ? error : new Error('Probe request failed'));
+    };
+
     const req = transport.request({
       protocol: url.protocol,
       hostname: url.hostname,
@@ -141,25 +156,44 @@ export async function fetchPublicProbeTarget(raw: string | URL, init: RequestIni
       const status = res.statusCode ?? 0;
       if (status >= 300 && status < 400) {
         res.resume();
-        reject(new Error('Redirects are not allowed'));
+        fail(new Error('Redirects are not allowed'));
         return;
       }
       const chunks: Buffer[] = [];
-      res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
-      res.on('end', () => {
-        const headers = new Headers();
-        for (const [key, value] of Object.entries(res.headers)) {
-          if (typeof value === 'string') headers.set(key, value);
-          else if (Array.isArray(value)) headers.set(key, value.join(', '));
+      let received = 0;
+      res.on('data', chunk => {
+        if (settled) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        received += buf.length;
+        if (received > MAX_PROBE_RESPONSE_BYTES) {
+          res.destroy();
+          req.destroy();
+          fail(new Error('Probe response body exceeded the allowed size'));
+          return;
         }
-        resolve(new Response(method === 'HEAD' ? null : Buffer.concat(chunks), {
-          status,
-          statusText: res.statusMessage || '',
-          headers,
-        }));
+        chunks.push(buf);
+      });
+      res.on('error', fail);
+      res.on('end', () => {
+        if (settled) return;
+        try {
+          const headers = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (typeof value === 'string') headers.set(key, value);
+            else if (Array.isArray(value)) headers.set(key, value.join(', '));
+          }
+          settled = true;
+          resolve(new Response(responseBody(method, status, chunks), {
+            status,
+            statusText: res.statusMessage || '',
+            headers,
+          }));
+        } catch (error) {
+          fail(error);
+        }
       });
     });
-    req.on('error', reject);
+    req.on('error', fail);
     if (typeof init.body === 'string' || init.body instanceof Uint8Array) req.write(init.body);
     req.end();
   });
